@@ -51,8 +51,8 @@ and an attack surface (JSON is not byte-stable), so the engine never does it.
 ### Two products, one boundary
 
 `DecantCore` is **Foundation-only and crypto-free** (`URL`/`Data`/`Date`, no CryptoKit, no UIKit).
-The Ed25519 primitive lives in a separate `DecantCoreFoundation` adapter and is injected through the
-`SignatureVerifier` protocol. The core owns the trust *policy* (verify-then-parse, anti-rollback);
+The signature primitives (Ed25519; ML-DSA-87 from 0.4.0) live in a separate `DecantCoreFoundation`
+adapter and are injected through the `SignatureVerifier` protocol. The core owns the trust *policy* (verify-then-parse, anti-rollback);
 the adapter owns the crypto *primitive*. This keeps the engine portable (a future Kotlin/JS port
 honors the same contract) and keeps the platform surface out of the deterministic core.
 
@@ -60,18 +60,30 @@ honors the same contract) and keeps the platform surface out of the deterministi
 
 ## 3. Loading pipeline — one trusted path
 
-`RuleBundleLoader.load(bundleBytes:signature:cachedGeneration:)` is the single entry for *both* the
-app-bundled seed and any CDN-fetched update. There is no "trusted because local": the seed bundle is
+`RuleBundleLoader.load` is the single entry for *both* the app-bundled seed and any CDN-fetched
+update. It has two forms:
+
+- `init(verifier:)` + `load(bundleBytes:signature:cachedGeneration:)`: one detached signature
+  (Ed25519). The 0.3.0 path, unchanged.
+- `init(requiredSignatures:)` + `load(bundleBytes:signatures:cachedGeneration:)`: several detached
+  signatures by name (the hybrid Ed25519 + ML-DSA-87 scheme, from 0.4.0). **Every** required
+  signature must be present and verify; there is no fallback to a subset, and a multi-signature
+  loader called through the one-signature `load` rejects. An empty requirement rejects everything.
+  Which verifiers apply is client policy (the names and keys pinned in the app), never read from the
+  bundle, because nothing in the bundle is read before it verifies.
+ There is no "trusted because local": the seed bundle is
 itself a signed bundle through the same path. Policy order (`SCHEMA.md §5`):
 
-1. **Verify** the detached Ed25519 signature over the **exact served bytes**. Invalid → `badSignature`.
+1. **Verify** the detached signature(s) over the **exact served bytes**. Missing or invalid →
+   `badSignature`.
    Never canonicalize or re-serialize before verifying.
 2. **Parse** those same bytes (the only re-read). Malformed → `malformedJSON`.
 3. **Anti-rollback:** reject a bundle whose `generation` ≤ the cached one, even if validly signed —
    stops a CDN/MITM replaying an older signed bundle to re-expose a removed bad rule. → `rollback`.
 
 The public key is pinned inside the verifier (supplied by the app), never in core. The private key
-is a CI secret. Signing is **integrity, not secrecy** — rules are public (MIT). In removal-only v1 a
+is held by the maintainer, never by CI (`SCHEMA.md` §5.1). `MLDSA87SignatureVerifier` verifies with
+the empty context string, so the signer must sign without one; it needs CryptoKit `MLDSA87` (OS 26). Signing is **integrity, not secrecy** — rules are public (MIT). In removal-only v1 a
 forged bundle's worst case is over- or under-removal (annoying, not catastrophic); the single verify
 path is established now, before routing actions raise the blast radius.
 
@@ -216,4 +228,4 @@ tagged-union matchers/actions, and the loader's skip-and-warn behavior are all s
 - **Data format (source of truth):** `SCHEMA.md` in `decantlink/decant-rules`.
 - **Engine API seam (canonical here):** `RuleEngine.clean(_:) -> CleanResult`.
 - **Layout:** `Sources/DecantCore/{Engine,Loading,Models,Validation}` +
-  `Sources/DecantCoreFoundation` (Ed25519 adapter). See `README` / `CLAUDE.md` for the file map.
+  `Sources/DecantCoreFoundation` (Ed25519 and ML-DSA-87 adapters). See `README` / `CLAUDE.md` for the file map.

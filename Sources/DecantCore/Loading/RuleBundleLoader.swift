@@ -10,12 +10,29 @@ public struct RuleBundleLoader {
   /// `RuleDiagnostic.ruleID` sentinel for findings about the bundle as a whole, not a single rule.
   public static let bundleDiagnosticID = "<bundle>"
 
-  private let verifier: SignatureVerifier
+  /// Name under which ``init(verifier:)`` stores its verifier and ``load(bundleBytes:signature:cachedGeneration:)``
+  /// passes its signature.
+  private static let singleSignatureName = ""
 
-  /// Creates a loader.
+  /// The detached signatures a bundle must carry, by name, each with its verifier. Every one must verify.
+  private let requiredSignatures: [String: any SignatureVerifier]
+
+  /// Creates a loader that requires one signature, passed to
+  /// ``load(bundleBytes:signature:cachedGeneration:)``.
   /// - Parameter verifier: The injected signature verifier (its public key lives inside it).
   public init(verifier: SignatureVerifier) {
-    self.verifier = verifier
+    self.init(requiredSignatures: [Self.singleSignatureName: verifier])
+  }
+
+  /// Creates a loader that requires **every** named detached signature to verify (no fallback to a
+  /// subset, no downgrade), for ``load(bundleBytes:signatures:cachedGeneration:)``.
+  ///
+  /// The policy is the client's: names and verifiers come from here, never from the bundle, which is
+  /// not read before it verifies. An empty `requiredSignatures` rejects every bundle.
+  /// - Parameter requiredSignatures: Each detached signature's name (for example its file name,
+  ///   `rules.bundle.json.sig`) and the verifier for it.
+  public init(requiredSignatures: [String: any SignatureVerifier]) {
+    self.requiredSignatures = requiredSignatures
   }
 
   /// Verifies, decodes, and returns a bundle.
@@ -32,14 +49,42 @@ public struct RuleBundleLoader {
   ///
   /// - Parameters:
   ///   - bundleBytes: The exact served bytes of `rules.bundle.json`.
-  ///   - signature: The detached Ed25519 signature over those bytes.
+  ///   - signature: The detached signature over those bytes.
   ///   - cachedGeneration: The `generation` of the currently-cached bundle, or `nil` if none.
   /// - Returns: The decoded ``RuleBundle`` (its ``RuleBundle/decodeDiagnostics`` lists any rules
   ///   dropped for being un-understood — those never fail the load).
   /// - Throws: ``LoadError`` on signature failure, malformed JSON, unsupported schema, or rollback.
+  ///   A loader made with ``init(requiredSignatures:)`` needs more than this one signature, so it
+  ///   throws ``LoadError/badSignature``.
   public func load(bundleBytes: Data, signature: Data, cachedGeneration: Int?) throws -> RuleBundle
   {
-    guard verifier.verify(signature, of: bundleBytes) else {
+    try load(
+      bundleBytes: bundleBytes, signatures: [Self.singleSignatureName: signature],
+      cachedGeneration: cachedGeneration)
+  }
+
+  /// Verifies every required detached signature, then decodes and returns a bundle.
+  ///
+  /// Same policy as ``load(bundleBytes:signature:cachedGeneration:)``, except that the bundle
+  /// verifies only if every signature named in ``init(requiredSignatures:)`` is present in
+  /// `signatures` and verifies with its own verifier. A missing, invalid or swapped signature throws
+  /// ``LoadError/badSignature``. Signatures under names the loader does not require are ignored.
+  ///
+  /// - Parameters:
+  ///   - bundleBytes: The exact served bytes of `rules.bundle.json`.
+  ///   - signatures: The detached signatures over those bytes, by name.
+  ///   - cachedGeneration: The `generation` of the currently-cached bundle, or `nil` if none.
+  /// - Returns: The decoded ``RuleBundle``.
+  /// - Throws: ``LoadError`` on signature failure, malformed JSON, unsupported schema, or rollback.
+  public func load(
+    bundleBytes: Data, signatures: [String: Data], cachedGeneration: Int?
+  ) throws -> RuleBundle {
+    let verified =
+      !requiredSignatures.isEmpty
+      && requiredSignatures.allSatisfy { name, verifier in
+        signatures[name].map { verifier.verify($0, of: bundleBytes) } ?? false
+      }
+    guard verified else {
       throw LoadError.badSignature
     }
 
@@ -73,7 +118,7 @@ public struct RuleBundleLoader {
 
   /// Why a load failed.
   public enum LoadError: Error, Equatable {
-    /// The signature did not verify against the embedded public key.
+    /// A required signature was missing or did not verify against its verifier's public key.
     case badSignature
     /// The bundle's `generation` did not advance past the cached one (anti-rollback, §5.2).
     case rollback(generation: Int, cached: Int)

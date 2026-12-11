@@ -21,6 +21,7 @@ let package = Package(
         .copy("Resources/rules.bundle.json"),
         .copy("Resources/url-fidelity.json"),
         .copy("Resources/semantic-safety.json"),
+        .copy("Resources/mldsa87-vectors.json"),
       ]
     ),
   ]
